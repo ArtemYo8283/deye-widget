@@ -13,7 +13,7 @@ import pystray
 from PIL import Image, ImageTk
 from pystray._util import win32 as _pywin32
 
-from . import discovery, i18n, toast, winutil
+from . import __version__, discovery, i18n, toast, updater, winutil
 from .history import History
 from .i18n import t
 from .inverter import Poller, battery_eta
@@ -48,6 +48,9 @@ DEFAULT_CONFIG = {
     "night_start": 23,
     "night_end": 7,
     "currency": "₴",
+    "update_check": True,     # look for a newer release on GitHub
+    "update_auto": True,      # install it on startup (after a toast and the UAC prompt)
+    "update_notified": None,  # version already announced
 }
 SCALES = (0.8, 0.9, 1.0, 1.15, 1.3, 1.5)
 TWEEN_KEYS = ("soc", "batt_w", "load_w", "grid_w", "pv_w", "batt_v")
@@ -136,6 +139,7 @@ class App:
         self.k = self.dpi_k * float(self.cfg["scale"])
         self.L = Layout(bool(self.cfg["show_pv"]))
         self.root.overrideredirect(True)
+        self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.root.configure(bg=C.key)
         self.root.attributes("-transparentcolor", C.key)
         self.root.attributes("-alpha", 0.0 if self.cfg["animations"] else float(self.cfg["opacity"]))
@@ -178,6 +182,9 @@ class App:
         self.stats_win = None
         self.disc = {"running": False, "pct": 0, "results": None, "auto": False}
         self._disc_cancel = threading.Event()
+        # update state: idle | checking | latest | available | downloading | ready | installing | error
+        self.upd = {"state": "idle", "info": None, "pct": 0.0, "path": None, "error": None,
+                    "startup": False, "install_after": False}
 
         self.q = queue.Queue()
         self.poller = Poller(self.cfg, self.q)
@@ -197,6 +204,7 @@ class App:
         self._apply_layer()
 
         self._start_tray()
+        winutil.listen_for_quit(lambda: self.q.put(("cmd", "quit")))   # the installer closing us
         if not self.cfg["visible"]:
             self.root.withdraw()
         self.poller.start()
@@ -204,6 +212,8 @@ class App:
         self.root.after(300, self._pump)
         self.root.after(40, self._animate)
         self.root.after(5000, self._tick)
+        self.root.after(8000, self._update_tick)
+        threading.Thread(target=updater.cleanup, daemon=True).start()
 
     # ------------------------------------------------------------ small helpers
     def s(self, v):
@@ -390,6 +400,8 @@ class App:
     # ------------------------------------------------------------ tray
     def _start_tray(self):
         menu = pystray.Menu(
+            pystray.MenuItem(lambda _: t("upd_install", v=(self.upd["info"] or {}).get("version", "")),
+                             lambda: self.q.put(("cmd", "update")), visible=lambda _: self.update_offered()),
             pystray.MenuItem(lambda _: t("show_widget"), lambda: self.q.put(("cmd", "toggle")),
                              checked=lambda _: bool(self.cfg["visible"]), default=True),
             pystray.MenuItem(lambda _: t("stats"), lambda: self.q.put(("cmd", "stats"))),
@@ -487,11 +499,128 @@ class App:
         elif g or d["soc"] > thr + 3:
             self.low_notified = False
 
+    # ------------------------------------------------------------ updates
+    def update_offered(self):
+        return self.upd["state"] in ("available", "downloading", "ready") and self.upd["info"] is not None
+
+    def _update_tick(self):
+        if self.cfg.get("update_check", True):
+            self.check_updates(startup=self.upd["state"] == "idle")
+        self.root.after(12 * 3600 * 1000, self._update_tick)
+
+    def check_updates(self, startup=False):
+        if self.upd["state"] in ("checking", "downloading", "installing"):
+            return
+        self.upd.update(state="checking", error=None, startup=startup)
+        self._update_changed()
+
+        def run():
+            try:
+                self.q.put(("update", ("checked", updater.check())))
+            except updater.UpdateError as e:
+                self.q.put(("update", ("error", str(e))))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _download_update(self):
+        if self.upd["state"] == "downloading" or not self.upd["info"]:
+            return
+        self.upd.update(state="downloading", pct=0.0, error=None)
+        info = self.upd["info"]
+
+        def progress(f):
+            self.upd["pct"] = f
+
+        def run():
+            try:
+                self.q.put(("update", ("downloaded", updater.download(info, progress))))
+            except updater.UpdateError as e:
+                self.q.put(("update", ("dl_error", str(e))))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_update(self, kind, payload):
+        u = self.upd
+        if kind == "checked":
+            if payload is None:
+                u.update(state="latest", info=None)
+            else:
+                u.update(state="available", info=payload)
+                if winutil.FROZEN and payload["asset"]:
+                    self._download_update()   # in the background; announced when ready
+                else:
+                    self._announce_update()
+        elif kind == "downloaded":
+            u.update(state="ready", path=payload, pct=1.0)
+            if u["install_after"] or (u["startup"] and self.cfg.get("update_auto", True)):
+                self.install_update()
+            else:
+                self._announce_update()
+        elif kind == "dl_error":
+            u.update(state="available", error=t("upd_dl_error"), install_after=False)
+            self._announce_update()
+        elif kind == "error":
+            u.update(state="error", error=t("upd_error"))
+        self._update_changed()
+
+    def _announce_update(self):
+        v = self.upd["info"]["version"]
+        if self.cfg.get("update_notified") != v:
+            self.cfg["update_notified"] = v
+            save_config(self.cfg)
+            self.notify(t("upd_n_title", v=v), t("upd_n_msg"))
+
+    def _update_changed(self):
+        self._build_menu()
+        try:
+            self.tray.update_menu()
+        except Exception:  # noqa: BLE001
+            pass
+        self.draw()
+
+    def install_update(self):
+        u = self.upd
+        if not u["info"]:
+            return
+        if not winutil.FROZEN or not u["info"]["asset"]:
+            import webbrowser
+            webbrowser.open(u["info"]["url"])
+            return
+        if u["state"] in ("available", "downloading"):
+            u["install_after"] = True
+            self._download_update()
+            self._update_changed()
+            return
+        if u["state"] != "ready":
+            return
+        v = u["info"]["version"]
+        self.notify(t("upd_n_installing", v=v), t("upd_n_installing_msg"))
+        proc = updater.launch(u["path"], winutil.autostart_enabled(self.script_path))
+        if proc is None:
+            u.update(state="ready", error=t("upd_dl_error"), install_after=False)
+        else:
+            # the installer closes this process once it is elevated; if it exits while we are
+            # still here, the UAC prompt was declined or the install failed
+            u.update(state="installing", error=None)
+            self._watch_installer(proc)
+        self._update_changed()
+
+    def _watch_installer(self, proc):
+        if proc.poll() is None:
+            self.root.after(1000, lambda: self._watch_installer(proc))
+            return
+        self.upd.update(state="ready", error=None if proc.returncode == 0 else t("upd_cancelled"),
+                        install_after=False)
+        self._update_changed()
+
     # ------------------------------------------------------------ menu & mouse
     def _build_menu(self):
         if getattr(self, "menu", None):
             self.menu.destroy()
         m = tk.Menu(self.root, tearoff=0)
+        if self.update_offered():
+            m.add_command(label=t("upd_install", v=self.upd["info"]["version"]), command=self.install_update)
+            m.add_separator()
         m.add_command(label=t("refresh_now"), command=self.poller.wake.set)
         m.add_command(label=t("stats"), command=self.open_stats)
         m.add_command(label=t("settings"), command=self.open_settings)
@@ -561,6 +690,8 @@ class App:
                         self.start_discovery(want_serial=self.cfg["serial"])
                 elif kind == "discovery":
                     self._on_discovery(*payload)
+                elif kind == "update":
+                    self._on_update(*payload)
                 elif kind == "cmd":
                     if payload == "toggle":
                         self.set_visible(not self.cfg["visible"])
@@ -568,6 +699,8 @@ class App:
                         self.open_settings()
                     elif payload == "stats":
                         self.open_stats()
+                    elif payload == "update":
+                        self.install_update()
                     elif payload == "quit":
                         self.quit()
                         return
@@ -731,6 +864,11 @@ class App:
             x = bx - 7 + i * 5.5
             self.crect(x, 29 - hgt, x + 3.5, 29, 1, fill=C.muted, outline="", tags=("statsbtn",))
         self.text(W - 22, 22, "⚙", 13, C.muted, anchor="center", tags=("gear",))
+        if self.update_offered():   # small dot: an update is waiting
+            r, k = 3.5, self.k
+            cx, cy = (W - 22 + 7) * k, (22 - 7) * k
+            self.c.create_oval(cx - r * k, cy - r * k, cx + r * k, cy + r * k, fill=C.blue, outline=C.card,
+                               width=max(1, int(1.5 * k)), tags=("gear",))
 
     def _draw_placeholder(self):
         L = self.L

@@ -53,15 +53,38 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\DeyeWidget.exe"; Description: "{cm:LaunchApp}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; silent self-update started by the widget (/RELAUNCH=1): start the new version afterwards
+Filename: "{app}\DeyeWidget.exe"; Flags: nowait runasoriginaluser; Check: RelaunchRequested
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{userappdata}\DeyeWidget"
 
 [Code]
+function RelaunchRequested: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;
+
+function OpenEvent(dwDesiredAccess: Cardinal; bInheritHandle: Boolean; lpName: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(hEvent: THandle): Boolean;
+  external 'SetEvent@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
 procedure KillApp;
 var
   R: Integer;
+  H: THandle;
 begin
+  { ask the widget to quit cleanly first (it saves history and removes its tray icon), then force }
+  H := OpenEvent($0002 { EVENT_MODIFY_STATE }, False, 'Local\DeyeWidgetQuit');
+  if H <> 0 then
+  begin
+    SetEvent(H);
+    CloseHandle(H);
+    Sleep(2500);
+  end;
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im DeyeWidget.exe', '', SW_HIDE, ewWaitUntilTerminated, R);
 end;
 

@@ -8,7 +8,7 @@ import math
 import time
 import tkinter as tk
 
-from . import i18n, winutil
+from . import __version__, i18n, winutil
 from .i18n import t
 from .theme import C, THEME_CHOICES, mix
 from .ui import (Btn, Card, Segmented, Stepper, ThemedWindow, entry, label, pulse, px, rrect, section,
@@ -99,6 +99,26 @@ class SettingsWindow(ThemedWindow):
         self.ctl["on_top"] = Segmented(ctl, [(False, t("layer_desktop")), (True, t("layer_top"))],
                                        bool(cfg["on_top"]), app.set_on_top, track=C.card)
         self.ctl["on_top"].frame.pack(side="right")
+
+        section(p, t("s_updates"), pady=(px(6), px(6)))
+        card = Card(p)
+        r, ctl = card.row(t("upd_version", v=__version__), " ", wrap=260)
+        self.upd_desc = r.labels[-1]
+        self.upd_btn = Btn(ctl, t("upd_check"), self._upd_click)
+        self.upd_btn.pack(side="right")
+        self.upd_notes = Btn(ctl, t("upd_whats_new"), self._upd_notes, base=C.node)
+        self._upd_view = None
+
+        def setter(key):
+            def f(v):
+                cfg[key] = v
+                self._save()
+            return f
+
+        card.toggle_row(t("upd_auto_check"), t("upd_auto_check_d"), cfg.get("update_check", True),
+                        setter("update_check"))
+        card.toggle_row(t("upd_auto_install"), t("upd_auto_install_d"), cfg.get("update_auto", True),
+                        setter("update_auto"))
 
     def _tab_look(self, p):
         app, cfg = self.app, self.app.cfg
@@ -348,9 +368,65 @@ class SettingsWindow(ThemedWindow):
         else:
             self._msg(t("s_disc_hint"))
 
+    # ------------------------------------------------------------ updates UI
+    def _upd_click(self):
+        if self.app.update_offered():
+            self.app.install_update()
+        else:
+            self.app.check_updates()
+
+    def _upd_notes(self):
+        info = self.app.upd["info"]
+        if info:
+            import webbrowser
+            webbrowser.open(info["url"])
+
+    def _sync_update(self):
+        u = self.app.upd
+        st, info = u["state"], u["info"]
+        v = info["version"] if info else ""
+        color = C.muted
+        btn, primary, enabled = t("upd_check"), False, True
+        if st == "checking":
+            desc, enabled = t("upd_checking"), False
+        elif st == "latest":
+            desc = t("upd_latest")
+        elif st == "error":
+            desc, color = u["error"] or t("upd_error"), C.amber
+        elif st in ("available", "downloading", "ready"):
+            desc = (t("upd_downloading", p=round(u["pct"] * 100)) if st == "downloading"
+                    else t("upd_ready", v=v) if st == "ready" else t("upd_available", v=v))
+            if u["error"]:
+                desc, color = f"{desc} · {u['error']}", C.amber
+            elif st != "downloading":
+                color = C.blue
+            btn, primary = t("upd_install", v=v), True
+            enabled = not u["install_after"]
+            if u["install_after"]:
+                btn = t("upd_installing")
+        elif st == "installing":
+            desc, btn, primary, enabled = t("upd_installing"), t("upd_installing"), True, False
+        else:
+            desc = "" if winutil.FROZEN else t("upd_source")
+        key = (desc, color, btn, primary, enabled, bool(info))
+        if key == self._upd_view:
+            return
+        self._upd_view = key
+        self.upd_desc.configure(text=desc or " ", fg=color)
+        self.upd_btn.primary = primary
+        self.upd_btn.configure(font=("Segoe UI Semibold" if primary else "Segoe UI", 10))
+        self.upd_btn.set_text(btn)
+        self.upd_btn.set_enabled(enabled)
+        shown = bool(self.upd_notes.winfo_manager())
+        if info and not shown:
+            self.upd_notes.pack(side="right", padx=(0, px(8)))
+        elif not info and shown:
+            self.upd_notes.pack_forget()
+
     def _poll_disc(self):
         if not self.alive():
             return
+        self._sync_update()
         disc = self.app.disc
         if disc["running"]:
             self._set_view("scan")

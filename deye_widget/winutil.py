@@ -159,3 +159,24 @@ def redraw_frame(tk_toplevel):
         _user32.SetWindowPos(hwnd, None, 0, 0, w, h, 0x2 | 0x4 | 0x10)
     except Exception:  # noqa: BLE001
         pass
+
+
+QUIT_EVENT = r"Local\DeyeWidgetQuit"
+
+
+def listen_for_quit(callback):
+    """Call `callback` (from a worker thread) when someone sets the named event QUIT_EVENT.
+    The installer sets it to close the widget cleanly before replacing its files."""
+    import threading
+    k32 = ctypes.windll.kernel32
+    k32.CreateEventW.restype = ctypes.c_void_p
+    k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    handle = k32.CreateEventW(None, True, False, QUIT_EVENT)   # manual reset, initially clear
+    if not handle:
+        return
+
+    def wait():
+        if k32.WaitForSingleObject(handle, 0xFFFFFFFF) == 0:
+            callback()
+
+    threading.Thread(target=wait, daemon=True).start()
