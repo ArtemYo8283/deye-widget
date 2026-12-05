@@ -63,6 +63,16 @@ python build.py
 
 The result is `dist\DeyeWidget-Setup-<version>.exe`. The version comes from `deye_widget/__init__.py`.
 
+### Release a new version
+
+Releases are built by GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)):
+
+1. Set the new version in `deye_widget/__init__.py`.
+2. Write the release notes in `docs/releases/vX.Y.Z.md`. If the file is missing, GitHub generates notes from the commits.
+3. Commit, then push a tag `vX.Y.Z` that matches the version.
+
+The workflow builds the installer on a Windows runner and publishes the release with it. Installed widgets pick it up on their next update check. To build without releasing, run the workflow by hand from the Actions tab: the installer is attached to the run.
+
 ## How it works
 
 The logger accepts Modbus RTU requests wrapped in Solarman V5 frames on TCP port 8899. The widget reads blocks of holding registers every 10 seconds; the interval is configurable. [deye_widget/inverter.py](deye_widget/inverter.py) lists the registers used.

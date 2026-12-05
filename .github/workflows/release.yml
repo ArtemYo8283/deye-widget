@@ -1,0 +1,72 @@
+# Builds the installer on GitHub's Windows runner.
+#   push a tag vX.Y.Z      -> build and publish release vX.Y.Z with DeyeWidget-Setup-X.Y.Z.exe
+#   run manually (Actions) -> build only; the installer is attached to the run as an artifact
+# Release notes come from docs/releases/vX.Y.Z.md if it exists, otherwise GitHub generates them.
+
+name: Build and release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Python packages
+        run: python -m pip install -r requirements.txt pyinstaller==6.22.3
+
+      - name: Install Inno Setup
+        run: |
+          if (-not (Get-ChildItem "C:\Program Files (x86)\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Read version
+        id: ver
+        run: |
+          $v = python -c "import deye_widget; print(deye_widget.__version__)"
+          "version=$v" >> $env:GITHUB_OUTPUT
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$v") {
+            Write-Error "Tag $env:GITHUB_REF_NAME does not match __version__ $v in deye_widget/__init__.py"
+            exit 1
+          }
+
+      - name: Build
+        run: python build.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeyeWidget-Setup-${{ steps.ver.outputs.version }}
+          path: dist/DeyeWidget-Setup-${{ steps.ver.outputs.version }}.exe
+          if-no-files-found: error
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          FILE: dist/DeyeWidget-Setup-${{ steps.ver.outputs.version }}.exe
+        run: |
+          $notes = "docs/releases/$env:TAG.md"
+          $notesArgs = if (Test-Path $notes) { @("--notes-file", $notes) } else { @("--generate-notes") }
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # the release already exists (made by hand): just replace the installer
+            gh release upload $env:TAG $env:FILE --clobber
+          } else {
+            gh release create $env:TAG $env:FILE --title "Deye Widget $($env:TAG.TrimStart('v'))" --latest @notesArgs
+          }
