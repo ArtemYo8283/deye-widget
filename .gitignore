@@ -1,0 +1,21 @@
+# build output
+build/
+dist/
+*.spec
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# local user data (the app keeps these in %APPDATA%\DeyeWidget)
+config.json
+icon.png
+*.db
+
+# editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
