@@ -32,12 +32,43 @@ def make_icon():
     return ico
 
 
+def version_file():
+    """Windows version resource for DeyeWidget.exe (product name and version in file properties)."""
+    nums = tuple(int(x) for x in VERSION.split(".")[:4])
+    nums += (0,) * (4 - len(nums))
+    strings = {
+        "CompanyName": "Chornyi Artem",
+        "FileDescription": "Deye Widget",
+        "FileVersion": VERSION,
+        "InternalName": "DeyeWidget",
+        "LegalCopyright": "Copyright (c) 2026 Chornyi Artem. MIT License.",
+        "OriginalFilename": "DeyeWidget.exe",
+        "ProductName": "Deye Widget",
+        "ProductVersion": VERSION,
+    }
+    entries = ",\n          ".join(f"StringStruct({k!r}, {v!r})" for k, v in strings.items())
+    text = f"""VSVersionInfo(
+  ffi=FixedFileInfo(filevers={nums}, prodvers={nums}, mask=0x3f, flags=0x0, OS=0x40004,
+                    fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[
+    StringFileInfo([StringTable('040904B0', [
+          {entries}])]),
+    VarFileInfo([VarStruct('Translation', [0x0409, 1200])])
+  ]
+)
+"""
+    path = os.path.join(BUILD, "version_info.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return path
+
+
 def pyinstaller(ico):
     step("PyInstaller")
     shutil.rmtree(os.path.join(DIST, "DeyeWidget"), ignore_errors=True)
     subprocess.check_call([
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir",
-        "--name", "DeyeWidget", "--icon", ico,
+        "--name", "DeyeWidget", "--icon", ico, "--version-file", version_file(),
         "--hidden-import", "pystray._win32",
         "--exclude-module", "numpy",   # optional for Pillow, unused here (saves ~28 MB)
         "--distpath", DIST, "--workpath", os.path.join(BUILD, "pyinstaller"), "--specpath", BUILD,

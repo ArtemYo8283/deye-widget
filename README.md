@@ -20,6 +20,7 @@ A small Windows desktop widget that shows the live state of a **Deye hybrid inve
 - **Dark, light or system theme**; Ukrainian and English UI.
 - Sits on the desktop layer behind other windows. Resize with Ctrl+mouse wheel or in settings, adjust opacity, and get it back automatically if it ends up off-screen.
 - Tray icon showing the battery percentage and grid state. Optional start with Windows.
+- **Automatic updates** from this repository's releases, verified by SHA-256 checksum. They can be turned off in settings.
 
 <p>
   <img src="docs/screenshots/stats-day-dark.png" width="420" alt="24-hour statistics">
@@ -42,7 +43,9 @@ Download `DeyeWidget-Setup-x.y.z.exe` from [Releases](../../releases) and run it
 
 On first launch the widget searches the network for the logger and connects by itself. If it finds several loggers, or none, open **Settings → Connection** and press **Search**, or enter the logger IP and serial by hand. The serial is printed on the stick's label.
 
-Settings, history and the icon are stored in `%APPDATA%\DeyeWidget`. Uninstalling removes that folder.
+Settings, history and the icon are stored in `%APPDATA%\DeyeWidget`.
+
+To uninstall, open **Windows Settings → Apps**, select **Deye Widget** and press **Uninstall**. This also removes the `%APPDATA%\DeyeWidget` folder and the autostart entry.
 
 ## Run from source
 
@@ -133,6 +136,29 @@ All UI text lives in [deye_widget/i18n.py](deye_widget/i18n.py). To add a langua
 - темна та світла теми.
 
 Встановіть `DeyeWidget-Setup-x.y.z.exe` з [Releases](../../releases). Під час першого запуску віджет сам знайде логер. Якщо цього не сталося, відкрийте **Налаштування → Підключення → Знайти**.
+
+## Privacy
+
+The widget has no telemetry, analytics or accounts, and it makes only these network connections:
+
+- **To the logger on your local network**, to read inverter data: Solarman V5 over TCP port 8899. Network discovery also sends a UDP broadcast to port 48899 and checks hosts in your local subnets for port 8899. This traffic never leaves your network.
+- **To GitHub** (`api.github.com` and `github.com`), to check this repository's releases for a new version: on start and every 12 hours. Downloading an update uses the same servers. The request contains only the standard HTTP headers, with the widget's version in the User-Agent. GitHub sees your IP address, as with any website; see the [GitHub Privacy Statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement). Turn off **Settings → General → Updates → Check for updates automatically** to stop these requests.
+
+Inverter readings, history and settings are stored only on your PC, in `%APPDATA%\DeyeWidget`.
+
+## Code signing policy
+
+Releases are not code-signed yet. Free code signing through the SignPath Foundation has been applied for.
+
+- Installers are built from this repository's source by GitHub Actions ([release.yml](.github/workflows/release.yml)) when a version tag is pushed, never on a developer's PC.
+- The only binaries released are `DeyeWidget.exe` and the installer `DeyeWidget-Setup-x.y.z.exe`. Third-party components bundled with them (Python, Tcl/Tk, Pillow, pystray) are open source; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Team roles:
+
+- Committers and reviewers: [ArtemYo8283](https://github.com/ArtemYo8283)
+- Approvers: [ArtemYo8283](https://github.com/ArtemYo8283)
+
+Changes from other contributors are merged only through reviewed pull requests.
 
 ## License
 
